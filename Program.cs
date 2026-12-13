@@ -207,13 +207,17 @@ sealed class Eyelids : Window
                 Content = lids,
             };
             var bounds = screen.Bounds;
-            window.SourceInitialized += (_, _) =>
+            var handle = new WindowInteropHelper(window).EnsureHandle();
+            MakeClickThrough(handle);
+            // Screen.Bounds と SetWindowPos は同じ画面座標系を使う。
+            const uint NoZOrder = 0x0004, NoActivate = 0x0010;
+            if (!SetWindowPos(handle, IntPtr.Zero, bounds.X, bounds.Y, bounds.Width, bounds.Height, NoZOrder | NoActivate))
             {
-                var handle = new WindowInteropHelper(window).Handle;
-                MakeClickThrough(handle);
-                // Screen.Bounds and SetWindowPos both use native screen coordinates.
-                SetWindowPos(handle, IntPtr.Zero, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x0014);
-            };
+                Log($"could not position secondary overlay: {screen.DeviceName}");
+                window.Close();
+                continue;
+            }
+
             _secondary.Add((window, lids));
             window.Show();
         }
@@ -230,7 +234,6 @@ sealed class Eyelids : Window
         _lids.Draw(_closed);
         foreach (var display in _secondary) display.Lids.Draw(_closed);
     }
-
 
     static double Smooth(double x) { x = Math.Clamp(x, 0, 1); return x * x * (3 - 2 * x); }
 
@@ -284,7 +287,6 @@ sealed class LidSurface : Grid
             Children.Add(_bottom[n] = new Path { Fill = brush });
         }
     }
-
 
     public void Draw(double closed)
     {
