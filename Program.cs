@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Screen = System.Windows.Forms.Screen;
 using Path = System.Windows.Shapes.Path;
 
 namespace NemuNemu;
@@ -42,7 +43,8 @@ sealed class Eyelids : Window
     // 触り続けたときの内訳（実測・計算）。延ばすのは起きている時間だけ
     const double DroopTotal = 28, AwakeTotal = 24;
 
-    readonly Path[] _top = new Path[3], _bottom = new Path[3];
+    readonly LidSurface _lids = new();
+    readonly List<(Window Window, LidSurface Lids)> _secondary = [];
     readonly TextBlock _text = new() { Foreground = Brushes.White, FontSize = 40, FontFamily = new("Yu Gothic UI") };
     readonly Border _bubble;
     readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -75,14 +77,7 @@ sealed class Eyelids : Window
         Height = SystemParameters.PrimaryScreenHeight;
 
         var root = new Grid { IsHitTestVisible = false };
-        // 少しずつずらして重ね、ふちをやわらかく見せる
-        for (int n = 0; n < 3; n++)
-        {
-            var brush = new SolidColorBrush(Color.FromArgb((byte)(n == 2 ? 255 : 90), 14, 11, 18));
-            brush.Freeze();
-            root.Children.Add(_top[n] = new Path { Fill = brush });
-            root.Children.Add(_bottom[n] = new Path { Fill = brush });
-        }
+        root.Children.Add(_lids);
         _bubble = new Border
         {
             Child = _text,
@@ -97,15 +92,19 @@ sealed class Eyelids : Window
         Content = root;
         EventHandler tick = (_, _) => Tick();
         CompositionTarget.Rendering += tick;
-        Closed += (_, _) => CompositionTarget.Rendering -= tick;
+        Loaded += (_, _) => ShowSecondaryLids();
+        Closed += (_, _) =>
+        {
+            CompositionTarget.Rendering -= tick;
+            foreach (var display in _secondary) display.Window.Close();
+        };
     }
 
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
         var h = new WindowInteropHelper(this).Handle;
-        // TRANSPARENT | TOOLWINDOW | LAYERED | NOACTIVATE
-        SetWindowLong(h, -20, GetWindowLong(h, -20) | 0x20 | 0x80 | 0x80000 | 0x8000000);
+        MakeClickThrough(h);
         // Ctrl+Alt+Q でいつでも終了
         if (!RegisterHotKey(h, 1, 0x1 | 0x2, 0x51)) Log("hotkey unavailable");
         HwndSource.FromHwnd(h)!.AddHook((IntPtr _, int msg, IntPtr _, IntPtr _, ref bool handled) =>
@@ -190,31 +189,50 @@ sealed class Eyelids : Window
         _bubble.Visibility = Visibility.Visible;
     }
 
-    void Draw()
+    void ShowSecondaryLids()
     {
-        double w = Width, h = Height, meet = h * 0.6, open = (1 - _closed) * 1.5;
-        for (int n = 0; n < 3; n++)
+        foreach (var screen in Screen.AllScreens)
         {
-            // 開ききったときは、ふちも画面の外に出す
-            double soft = (2 - n) * 9 * Math.Min(1, _closed * 8);
-            _top[n].Data = Lid(w, -2, meet - open * meet + soft, meet - Math.Max(0, open - 0.5) * meet + soft);
-            double low = h - meet;
-            _bottom[n].Data = Lid(w, h + 2, meet + open * low - soft, meet + Math.Max(0, open - 0.5) * low - soft);
+            if (screen.Primary) continue;
+            var lids = new LidSurface();
+            var window = new Window
+            {
+                WindowStyle = WindowStyle.None,
+                AllowsTransparency = true,
+                Background = Brushes.Transparent,
+                Topmost = true,
+                ShowInTaskbar = false,
+                ShowActivated = false,
+                ResizeMode = ResizeMode.NoResize,
+                Content = lids,
+            };
+            var bounds = screen.Bounds;
+            var handle = new WindowInteropHelper(window).EnsureHandle();
+            MakeClickThrough(handle);
+            // Screen.Bounds と SetWindowPos は同じ画面座標系を使う。
+            const uint NoZOrder = 0x0004, NoActivate = 0x0010;
+            if (!SetWindowPos(handle, IntPtr.Zero, bounds.X, bounds.Y, bounds.Width, bounds.Height, NoZOrder | NoActivate))
+            {
+                Log($"could not position secondary overlay: {screen.DeviceName}");
+                window.Close();
+                continue;
+            }
+
+            _secondary.Add((window, lids));
+            window.Show();
         }
     }
 
-    static Geometry Lid(double w, double outer, double center, double corner)
+    static void MakeClickThrough(IntPtr handle)
     {
-        var g = new StreamGeometry();
-        using (var c = g.Open())
-        {
-            c.BeginFigure(new(0, outer), true, true);
-            c.LineTo(new(0, corner), false, false);
-            c.QuadraticBezierTo(new(w / 2, 2 * center - corner), new(w, corner), false, false);
-            c.LineTo(new(w, outer), false, false);
-        }
-        g.Freeze();
-        return g;
+        // TRANSPARENT | TOOLWINDOW | LAYERED | NOACTIVATE
+        SetWindowLong(handle, -20, GetWindowLong(handle, -20) | 0x20 | 0x80 | 0x80000 | 0x8000000);
+    }
+
+    void Draw()
+    {
+        _lids.Draw(_closed);
+        foreach (var display in _secondary) display.Lids.Draw(_closed);
     }
 
     static double Smooth(double x) { x = Math.Clamp(x, 0, 1); return x * x * (3 - 2 * x); }
@@ -248,5 +266,53 @@ sealed class Eyelids : Window
     [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO i);
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
     [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int i, int v);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mod, uint vk);
+}
+
+sealed class LidSurface : Grid
+{
+    readonly Path[] _top = new Path[3], _bottom = new Path[3];
+
+    public LidSurface()
+    {
+        IsHitTestVisible = false;
+        ClipToBounds = true;
+        // 少しずつずらして重ね、ふちをやわらかく見せる
+        for (int n = 0; n < 3; n++)
+        {
+            var brush = new SolidColorBrush(Color.FromArgb((byte)(n == 2 ? 255 : 90), 14, 11, 18));
+            brush.Freeze();
+            Children.Add(_top[n] = new Path { Fill = brush });
+            Children.Add(_bottom[n] = new Path { Fill = brush });
+        }
+    }
+
+    public void Draw(double closed)
+    {
+        double w = ActualWidth, h = ActualHeight, meet = h * 0.6, open = (1 - closed) * 1.5;
+        for (int n = 0; n < 3; n++)
+        {
+            // 開ききったときは、ふちも画面の外に出す
+            // 閉じきったときは、境界のアンチエイリアスで下の画面が透けないようにする。
+            double soft = (2 - n) * 9 * Math.Min(1, closed * 8) + (closed == 1 ? 1 : 0);
+            _top[n].Data = Lid(w, -2, meet - open * meet + soft, meet - Math.Max(0, open - 0.5) * meet + soft);
+            double low = h - meet;
+            _bottom[n].Data = Lid(w, h + 2, meet + open * low - soft, meet + Math.Max(0, open - 0.5) * low - soft);
+        }
+    }
+
+    static Geometry Lid(double w, double outer, double center, double corner)
+    {
+        var g = new StreamGeometry();
+        using (var c = g.Open())
+        {
+            c.BeginFigure(new(0, outer), true, true);
+            c.LineTo(new(0, corner), false, false);
+            c.QuadraticBezierTo(new(w / 2, 2 * center - corner), new(w, corner), false, false);
+            c.LineTo(new(w, outer), false, false);
+        }
+        g.Freeze();
+        return g;
+    }
 }
