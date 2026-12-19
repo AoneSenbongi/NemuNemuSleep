@@ -173,8 +173,9 @@ sealed class Eyelids : Window
         }
 
         if (now > _bubbleUntil) _bubble.Visibility = Visibility.Hidden;
-        Draw();
-        if (_steamVr != null && !_steamVr.Present(_closed, Height, _bubble.Visibility == Visibility.Visible ? _text.Text : null))
+        var opening = LidOpening.Create(_closed, _steamVr != null);
+        Draw(opening);
+        if (_steamVr != null && !_steamVr.Present(opening, Height, _bubble.Visibility == Visibility.Visible ? _text.Text : null))
         {
             Log("SteamVR overlay lost");
             Close();
@@ -197,7 +198,7 @@ sealed class Eyelids : Window
             _phaseStart = now;
         }
         Log($"WAKE {_wakes} {_text.Text} t={now:F0}");
-        Snap($"wake{_wakes}{(_goodNight ? "-end" : "")}");
+        if (_steamVr == null) Snap($"wake{_wakes}{(_goodNight ? "-end" : "")}");
     }
 
     void GoodNight(double now)
@@ -255,10 +256,10 @@ sealed class Eyelids : Window
         SetWindowLong(handle, -20, GetWindowLong(handle, -20) | 0x20 | 0x80 | 0x80000 | 0x8000000);
     }
 
-    void Draw()
+    void Draw(LidOpening opening)
     {
-        _lids.Draw(_closed);
-        foreach (var display in _secondary) display.Lids.Draw(_closed);
+        _lids.Draw(opening);
+        foreach (var display in _secondary) display.Lids.Draw(opening);
     }
 
     static double Smooth(double x) { x = Math.Clamp(x, 0, 1); return x * x * (3 - 2 * x); }
@@ -296,6 +297,19 @@ sealed class Eyelids : Window
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mod, uint vk);
 }
 
+readonly record struct LidOpening(double Closed, double Open, double Scale, double Soft)
+{
+    public double VerticalGap => Open * Scale;
+
+    public static LidOpening Create(double closed, bool vr)
+    {
+        double vertical = vr ? closed + 0.2 * closed * (1 - closed) : closed;
+        double t = Math.Clamp(closed / 0.8, 0, 1);
+        double scale = vr ? 1 - 0.72 * t * t * (3 - 2 * t) : 1;
+        return new(closed, (1 - vertical) * 1.5, scale, 9 * Math.Min(1, vertical * 8) * scale);
+    }
+}
+
 sealed class LidSurface : Grid
 {
     readonly Path[] _top = new Path[3], _bottom = new Path[3];
@@ -314,14 +328,14 @@ sealed class LidSurface : Grid
         }
     }
 
-    public void Draw(double closed)
+    public void Draw(LidOpening opening)
     {
-        double w = ActualWidth, h = ActualHeight, meet = h * 0.6, open = (1 - closed) * 1.5;
+        double w = ActualWidth, h = ActualHeight, meet = h * 0.6, open = opening.VerticalGap;
         for (int n = 0; n < 3; n++)
         {
             // 開ききったときは、ふちも画面の外に出す
             // 閉じきったときは、境界のアンチエイリアスで下の画面が透けないようにする。
-            double soft = (2 - n) * 9 * Math.Min(1, closed * 8) + (closed == 1 ? 1 : 0);
+            double soft = (2 - n) * opening.Soft + (opening.Closed == 1 ? 1 : 0);
             _top[n].Data = Lid(w, -2, meet - open * meet + soft, meet - Math.Max(0, open - 0.5) * meet + soft);
             double low = h - meet;
             _bottom[n].Data = Lid(w, h + 2, meet + open * low - soft, meet + Math.Max(0, open - 0.5) * low - soft);

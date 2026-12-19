@@ -165,27 +165,21 @@ sealed class SteamVrEyelids : IDisposable
     }
 
 
-    static void RenderOpening(byte[] pixels, double closed, double height)
-    {
-        double vertical = closed + 0.2 * closed * (1 - closed);
-        double t = Math.Clamp(closed / 0.8, 0, 1);
-        double scale = 1 - 0.72 * t * t * (3 - 2 * t);
-        double soft = 9 * Math.Min(1, vertical * 8) * scale / height;
-        DrawLids(pixels, 0.55, (1 - vertical) * 1.5, scale, soft);
-    }
-
     // WPF と同じ放物線の交点を行ごとに求め、GPU に渡す BGRA バッファへ直接描く。
-    static void DrawLids(byte[] pixels, double meet, double open, double scale, double soft)
+    static void DrawLids(byte[] pixels, LidOpening opening, double height)
     {
+        const double meet = 0.55;
+        double soft = opening.Soft / height;
+        double scale = opening.Scale;
         var colors = MemoryMarshal.Cast<byte, uint>(pixels.AsSpan());
         const uint opaque = 0xff0e0b12, middle = 0x9408060a, faint = 0x5a050406;
         for (int y = 0; y < Height; y++)
         {
             double position = (y + 0.5) / Height;
             double distance = Math.Abs(position - meet);
-            double extent = (position < meet ? meet : 1 - meet) * scale;
-            double center = extent * open;
-            double edge = extent * Math.Max(0, open - 0.5);
+            double extent = position < meet ? meet : 1 - meet;
+            double center = extent * opening.VerticalGap;
+            double edge = extent * scale * Math.Max(0, opening.Open - 0.5);
             int Inset(double d)
             {
                 if (d >= center) return Width / 2;
@@ -208,8 +202,9 @@ sealed class SteamVrEyelids : IDisposable
         }
     }
 
-    public bool Present(double closed, double height, string? line)
+    public bool Present(LidOpening opening, double height, string? line)
     {
+        double closed = opening.Closed;
         if (_dashboardWasOpen)
         {
             if (_lastLine != null && !PresentCaption(null)) return false;
@@ -227,7 +222,7 @@ sealed class SteamVrEyelids : IDisposable
             _lastLine = line;
         }
         if (_visible && closed == _lastClosed) return true;
-        RenderOpening(_pixels, closed, height);
+        DrawLids(_pixels, opening, height);
         var frame = _texture.Upload(_pixels);
         var error = _overlay.SetOverlayTexture(_handle, ref frame);
         if (error != EVROverlayError.None)
