@@ -98,7 +98,9 @@ sealed class Eyelids : Window
         Loaded += (_, _) =>
         {
             ShowSecondaryLids();
-            if (_useSteamVr) _steamVr = SteamVrEyelids.TryCreate(Log);
+            if (!_useSteamVr) return;
+            _steamVr = SteamVrEyelids.TryCreate(Log, out bool busy);
+            if (busy) Close();
         };
         Closed += (_, _) =>
         {

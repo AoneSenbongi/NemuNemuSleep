@@ -52,8 +52,9 @@ sealed class SteamVrEyelids : IDisposable
         }
     }
 
-    public static SteamVrEyelids? TryCreate(Action<string> log)
+    public static SteamVrEyelids? TryCreate(Action<string> log, out bool busy)
     {
+        busy = false;
         var servers = Process.GetProcessesByName("vrserver");
         foreach (var server in servers) server.Dispose();
         if (servers.Length == 0)
@@ -79,7 +80,14 @@ sealed class SteamVrEyelids : IDisposable
 
             var overlay = OpenVR.Overlay ?? throw new InvalidOperationException("OpenVR overlay interface unavailable");
             ulong handle = 0, caption = 0;
-            Check(overlay.CreateOverlay("NemuNemuSleep.eyelids", "NemuNemuSleep", ref handle));
+            var resultCode = overlay.CreateOverlay("NemuNemuSleep.eyelids", "NemuNemuSleep", ref handle);
+            if (resultCode == EVROverlayError.KeyInUse)
+            {
+                busy = true;
+                log("SteamVR overlay already active, cancelling duplicate playback");
+                return null;
+            }
+            Check(resultCode);
             try
             {
                 var transform = new HmdMatrix34_t { m0 = 1, m5 = 1, m10 = 1, m11 = -0.55f };
