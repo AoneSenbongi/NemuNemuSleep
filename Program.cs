@@ -26,7 +26,7 @@ static class Program
             return k >= 0 && k + 1 < args.Length && double.TryParse(args[k + 1], out var v) ? v : fallback;
         }
         string? log = i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
-        Window first = args.Contains("--now") ? new Eyelids(log, Num("--minutes", 1), Num("--fast", 1)) : new SettingsWindow(log);
+        Window first = args.Contains("--now") ? new Eyelids(log, Num("--minutes", 1), Num("--fast", 1), args.Contains("--steamvr")) : new SettingsWindow(log);
         new Application { ShutdownMode = ShutdownMode.OnMainWindowClose }.Run(first);
     }
 }
@@ -50,6 +50,8 @@ sealed class Eyelids : Window
     readonly Stopwatch _clock = Stopwatch.StartNew();
     readonly string? _logDir;
     readonly double _stretch, _fast;
+    readonly bool _useSteamVr;
+    SteamVrEyelids? _steamVr;
 
     double _phaseStart, _openedFrom, _bubbleUntil, _lastFrame, _lastLog = -1;
     double _closed;       // 0 = 開いている, 1 = 閉じている
@@ -60,11 +62,12 @@ sealed class Eyelids : Window
     /// <summary>途中でやめず、最後まで寝たか。</summary>
     public bool FellAsleep { get; private set; }
 
-    public Eyelids(string? logDir, double minutes = 1, double fast = 1)
+    public Eyelids(string? logDir, double minutes = 1, double fast = 1, bool useSteamVr = false)
     {
         _stretch = minutes <= 1 ? 1 : (minutes * 60 - DroopTotal) / AwakeTotal;
         _fast = fast;
         _logDir = logDir;
+        _useSteamVr = useSteamVr;
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = Brushes.Transparent;
@@ -92,10 +95,15 @@ sealed class Eyelids : Window
         Content = root;
         EventHandler tick = (_, _) => Tick();
         CompositionTarget.Rendering += tick;
-        Loaded += (_, _) => ShowSecondaryLids();
+        Loaded += (_, _) =>
+        {
+            ShowSecondaryLids();
+            if (_useSteamVr) _steamVr = SteamVrEyelids.TryCreate(Log);
+        };
         Closed += (_, _) =>
         {
             CompositionTarget.Rendering -= tick;
+            _steamVr?.Dispose();
             foreach (var display in _secondary) display.Window.Close();
         };
     }
@@ -123,6 +131,16 @@ sealed class Eyelids : Window
         uint input = LastInput();
         bool touched = input != _lastInput;
         _lastInput = input;
+        if (_steamVr != null)
+        {
+            if (!_steamVr.Poll(out bool vrTouched))
+            {
+                Log("SteamVR exit");
+                Close();
+                return;
+            }
+            touched |= vrTouched;
+        }
         double t = now - _phaseStart;
 
         if (_goodNight)
@@ -144,7 +162,7 @@ sealed class Eyelids : Window
             else
             {
                 double p = Math.Clamp((t - awake) / droop, 0, 1);
-                double nod = 0.05 * Math.Sin(t * 2.6) * Math.Sin(p * Math.PI);
+                double nod = _steamVr == null ? 0.05 * Math.Sin(t * 2.6) * Math.Sin(p * Math.PI) : 0;
                 _closed = Math.Clamp(rest + (1 - rest) * Math.Pow(p, 1.4) + nod, 0, 1);
                 if (p >= 1) Say("すぴー…", now + 0.2);
                 if (touched && _closed > WakeThreshold) Wake(now);
@@ -154,6 +172,12 @@ sealed class Eyelids : Window
 
         if (now > _bubbleUntil) _bubble.Visibility = Visibility.Hidden;
         Draw();
+        if (_steamVr != null && !_steamVr.Present(_closed, Height, _bubble.Visibility == Visibility.Visible ? _text.Text : null))
+        {
+            Log("SteamVR overlay lost");
+            Close();
+            return;
+        }
         if (now - _lastLog > 0.5) { _lastLog = now; Log($"t={now:F1} closed={_closed:F2} wakes={_wakes}"); }
     }
 
